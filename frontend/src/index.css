@@ -1751,3 +1751,74 @@ a {
   }
 }
 
+/* 第二轮：当前接入摘要、连接测试状态与模型能力徽标 */
+.settings-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid #e3e9f4;
+  border-radius: 12px;
+  background: #f8faff;
+  padding: 12px 14px;
+}
+
+.settings-summary-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.settings-summary-provider {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  color: #52647b;
+}
+
+.settings-summary-model {
+  font-size: 14px;
+  font-weight: 500;
+  color: #2e4265;
+}
+
+.settings-summary-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  font-size: 11px;
+  color: #7d8ba3;
+}
+
+.settings-summary-value {
+  color: #35435d;
+}
+
+.settings-testline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.settings-testline button {
+  flex-shrink: 0;
+  padding: 7px 12px;
+  font-size: 12px;
+}
+
+.settings-test-ok {
+  font-size: 11px;
+  color: var(--green);
+}
+
+.settings-test-fail {
+  margin-top: 0;
+}
+
+.settings-model-off {
+  color: #a46a6a;
+  background: #f7e9e9;
+}
+
+

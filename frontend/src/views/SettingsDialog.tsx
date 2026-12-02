@@ -1,17 +1,17 @@
 // 模型与 API 接入弹窗：provider / base URL / API key / 模型 / 推理强度。
 //
-// 对齐 dsh-client-ui-settings-models 的产品形状（只写密钥、拉取模型列表、
-// 按模型能力展示强度），但数据契约完全走本仓 /v1/settings/llm：
+// 第二轮（2026-12-02）：顶部「当前接入」摘要卡、显式「测试连接」状态机、
+// 按网关声明的模型能力驱动强度控件。数据契约走 /v1/settings/llm 与
+// /v1/settings/llm/test：
 // - API key 从不回读，占位符只显示服务端掩码；留空 = 保持不变，标记清除 = 删除已存密钥。
-// - 强度只在 provider 会把 reasoning_effort 发到线上时可选（后端 effort_wire），
-//   其余 provider 保存但明确标注「不会随请求发送」。
-// - 保存写用户层 ~/.nexuscli/config.json，下一个 turn 生效；运行中的 turn 不受影响。
+// - 连接测试失败是领域结果（服务端 200 + ok=false），展示原因而不是表单错误。
+// - 强度先看 provider 是否发送（effort_wire），再看所选模型是否声明支持；未知不阻止。
 
 import { useEffect, useState, type JSX } from "react";
 import { X } from "lucide-react";
 
 import { ApiError } from "../api/client";
-import { fetchLlmSettings, probeModels, saveLlmSettings } from "../api/settings";
+import { fetchLlmSettings, probeModels, saveLlmSettings, testLlmConnection } from "../api/settings";
 import type {
   LlmProviderOption,
   LlmSettings,
@@ -24,6 +24,15 @@ type Props = {
   onClose: () => void;
   onSaved: (settings: LlmSettings) => void;
 };
+
+type ProbeResult = {
+  state: "idle" | "testing" | "success" | "failure";
+  latencyMs: number | null;
+  modelsCount: number | null;
+  error: string | null;
+};
+
+const IDLE_RESULT: ProbeResult = { state: "idle", latencyMs: null, modelsCount: null, error: null };
 
 function describe(cause: unknown): string {
   if (cause instanceof ApiError) {
@@ -69,6 +78,7 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
   const [models, setModels] = useState<ProbeModel[]>([]);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [probeBaseUrl, setProbeBaseUrl] = useState("");
+  const [result, setResult] = useState<ProbeResult>(IDLE_RESULT);
 
   useEffect(() => {
     if (!open) {
@@ -79,6 +89,7 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
     setError(null);
     setModels([]);
     setProbeError(null);
+    setResult(IDLE_RESULT);
     fetchLlmSettings()
       .then((snapshot) => {
         if (cancelled) {
@@ -127,6 +138,17 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
   );
   const effortWire = option?.effort_wire ?? false;
   const probeSupported = option?.probe_supported ?? false;
+  const keyFromEnv = settings?.api_key.source.startsWith("env:") ?? false;
+  const selectedModel: ProbeModel | undefined = models.find(
+    (item) => item.id === model.trim(),
+  );
+  const modelBlocksEffort = selectedModel?.effort_supported === false;
+  const modelSupportsEffort = selectedModel?.effort_supported === true;
+  const effortEnabled = effortWire && !modelBlocksEffort;
+
+  const resetResult = (): void => {
+    setResult(IDLE_RESULT);
+  };
 
   const save = (): void => {
     if (settings === null || saving) {
@@ -139,6 +161,10 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
     }
     if (option?.requires_base_url && baseUrl.trim() === "") {
       setError("该提供方需要填写 base URL");
+      return;
+    }
+    if (modelBlocksEffort && effort !== "") {
+      setError("所选模型在网关声明中不支持推理强度，请把强度改回默认后再保存");
       return;
     }
     const update: LlmSettingsUpdate = {
@@ -197,6 +223,64 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
       });
   };
 
+  const testConnection = (): void => {
+    if (result.state === "testing") {
+      return;
+    }
+    if (!probeSupported) {
+      setResult({ state: "failure", latencyMs: null, modelsCount: null, error: "该提供方不支持在线连接测试" });
+      return;
+    }
+    if (option?.requires_base_url && baseUrl.trim() === "") {
+      setResult({ state: "failure", latencyMs: null, modelsCount: null, error: "需要填写 base URL" });
+      return;
+    }
+    setResult({ state: "testing", latencyMs: null, modelsCount: null, error: null });
+    testLlmConnection({
+      provider,
+      base_url: baseUrl.trim() === "" ? null : baseUrl.trim(),
+      api_key: apiKey === "" ? undefined : apiKey,
+    })
+      .then((payload) => {
+        if (payload.ok) {
+          setResult({
+            state: "success",
+            latencyMs: payload.latency_ms,
+            modelsCount: payload.models_count ?? null,
+            error: null,
+          });
+        } else {
+          setResult({
+            state: "failure",
+            latencyMs: payload.latency_ms,
+            modelsCount: null,
+            error: payload.error ?? "连接失败",
+          });
+        }
+      })
+      .catch((cause: unknown) => {
+        setResult({
+          state: "failure",
+          latencyMs: null,
+          modelsCount: null,
+          error: describe(cause),
+        });
+      });
+  };
+
+  const effortHint = !effortWire
+    ? "当前提供方不会发送 reasoning_effort（仅 openai / openai-compatible 类转发）；这里的选择会保存，但不影响请求。"
+    : modelBlocksEffort
+      ? "所选模型在网关声明中不支持推理强度；保存前请把强度设为默认（不发送）。"
+      : modelSupportsEffort
+        ? "所选模型声明支持推理强度；等级随每次请求发送 reasoning_effort，off 表示不带该字段。"
+        : "强度随每次请求发送 reasoning_effort；off 表示不带该字段。";
+  const effortDisabledHint = !effortWire
+    ? "当前提供方不会发送 reasoning_effort（仅 openai / openai-compatible 类转发）；这里的选择会保存，但不影响请求。"
+    : modelBlocksEffort
+      ? "所选模型声明不支持推理强度，请保持默认（不发送）。"
+      : "强度随每次请求发送 reasoning_effort；off 表示不带该字段。";
+
   return (
     <div
       className="settings-backdrop"
@@ -228,6 +312,37 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
 
         {settings !== null && (
           <div className="settings-body">
+            <section className="settings-summary" aria-label="当前生效的接入">
+              <div className="settings-summary-head">
+                <span className="settings-summary-provider">{settings.provider_label}</span>
+                <span className="settings-summary-model">{settings.model}</span>
+              </div>
+              <div className="settings-summary-meta">
+                <span>
+                  端点{" "}
+                  <span className="settings-summary-value">
+                    {settings.effective_base_url ?? "未设置"}
+                  </span>
+                </span>
+                <span>
+                  密钥{" "}
+                  <span className="settings-summary-value">
+                    {settings.api_key.configured
+                      ? settings.api_key.masked ?? "已配置"
+                      : "未配置"}
+                  </span>
+                  <span className="muted">（{sourceLabel(settings.api_key.source)}）</span>
+                </span>
+                <span>
+                  强度{" "}
+                  <span className="settings-summary-value">
+                    {settings.effort_supported ? "随请求发送" : "不发送"}
+                  </span>
+                </span>
+              </div>
+              <p className="settings-hint">以下表单在保存后生效；当前展示的是服务端生效值。</p>
+            </section>
+
             <section className="settings-section">
               <h3>API 接入</h3>
               <label className="settings-field">
@@ -236,8 +351,13 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
                   value={provider}
                   onChange={(event) => {
                     setProvider(event.target.value);
+                    // 切 provider 必须清空旧端点与旧模型：否则 base URL 会被原样带过去，
+                    // 请求继续打到上一个网关（隔离 HOME 实测过）。
+                    setBaseUrl("");
+                    setModel("");
                     setModels([]);
                     setProbeError(null);
+                    resetResult();
                   }}
                 >
                   {settings.providers.map((item) => (
@@ -251,7 +371,10 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
                 <span>API 地址</span>
                 <input
                   value={baseUrl}
-                  onChange={(event) => setBaseUrl(event.target.value)}
+                  onChange={(event) => {
+                    setBaseUrl(event.target.value);
+                    resetResult();
+                  }}
                   placeholder={option?.default_base_url ?? "https://your-gateway/v1"}
                   spellCheck={false}
                 />
@@ -270,6 +393,7 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
                   onChange={(event) => {
                     setApiKey(event.target.value);
                     setClearKey(false);
+                    resetResult();
                   }}
                   placeholder={
                     settings.api_key.configured
@@ -285,7 +409,7 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
                     <span className="muted">（可用环境变量 {option.api_key_env}）</span>
                   ) : null}
                 </span>
-                {settings.api_key.configured && (
+                {settings.api_key.configured && !keyFromEnv && (
                   <button
                     type="button"
                     className="settings-ghost"
@@ -296,6 +420,34 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
                   >
                     {clearKey ? "撤销清除" : "清除已保存密钥"}
                   </button>
+                )}
+                {keyFromEnv && (
+                  <span className="settings-hint">
+                    密钥由环境变量提供，工作台无法清除；需要改动请修改环境变量后重启服务。
+                  </span>
+                )}
+              </div>
+              <div className="settings-testline">
+                <button
+                  type="button"
+                  onClick={testConnection}
+                  disabled={result.state === "testing" || !probeSupported}
+                >
+                  {result.state === "testing" ? "测试中…" : "测试连接"}
+                </button>
+                {result.state === "success" && (
+                  <span className="settings-test-ok" role="status">
+                    连接成功 · {result.latencyMs ?? 0} ms
+                    {result.modelsCount !== null ? " · " + String(result.modelsCount) + " 个模型" : ""}
+                  </span>
+                )}
+                {result.state === "failure" && (
+                  <span className="error-text settings-test-fail" role="alert">
+                    连接失败：{result.error}
+                  </span>
+                )}
+                {!probeSupported && (
+                  <span className="settings-hint">该提供方的模型发现不是 OpenAI /models 形状，无法在线测试。</span>
                 )}
               </div>
             </section>
@@ -335,11 +487,23 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
                       >
                         <span>{item.id}</span>
                         {item.effort_supported === true && <em>强度</em>}
+                        {item.effort_supported === false && <em className="settings-model-off">无强度</em>}
                         {item.vision === true && <em>视觉</em>}
                       </button>
                     ))}
                   </div>
                 </div>
+              )}
+              {selectedModel !== undefined && (
+                <p className="settings-hint">
+                  所选模型：{selectedModel.id} · 上下文 {selectedModel.context_window} ·
+                  强度{" "}
+                  {selectedModel.effort_supported === true
+                    ? "声明支持"
+                    : selectedModel.effort_supported === false
+                      ? "声明不支持"
+                      : "未声明（按 provider 回退）"}
+                </p>
               )}
             </section>
 
@@ -349,7 +513,7 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
                 <span>强度</span>
                 <select
                   value={effort}
-                  disabled={!effortWire}
+                  disabled={!effortEnabled}
                   onChange={(event) => setEffort(event.target.value)}
                 >
                   <option value="">默认（不发送 reasoning_effort）</option>
@@ -360,11 +524,7 @@ export function SettingsDialog({ open, onClose, onSaved }: Props): JSX.Element |
                   ))}
                 </select>
               </label>
-              <p className="settings-hint">
-                {effortWire
-                  ? "强度随每次请求发送 reasoning_effort；off 表示不带该字段。"
-                  : "当前提供方不会发送 reasoning_effort（仅 openai / openai-compatible 类转发）；这里的选择会保存，但不影响请求。"}
-              </p>
+              <p className="settings-hint">{effortEnabled ? effortHint : effortDisabledHint}</p>
             </section>
 
             {settings.warnings.length > 0 && (

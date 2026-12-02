@@ -31,6 +31,8 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -798,4 +800,68 @@ test("W2：无标题 REPL 会话回退显示「会话 YYYY-MM-DD HH:MM」，不�
   await expect(entry).toContainText("0 条消息");
   // 裸 "(untitled)" 文案在整个侧栏不允许出现
   await expect(page.locator(".sidebar").getByText("(untitled)")).toHaveCount(0);
+});
+
+// 设置面板第二轮：本地 stub 端点无外网依赖——连接测试 → 拉取模型 → 强度按模型能力启用 →
+// 保存后 composer 模型位更新。放在 serial 末尾，不改变前序用例的 provider 假设。
+test("设置：测试连接/拉取模型/强度联动/保存后模型位更新", async () => {
+  test.skip(!harnessReady, skipReason);
+  test.skip(!servesWorkbench, uiSkipReason);
+  test.skip(authedPage === null, "前置用例未产出已认证页面（bootstrap 认证流失败）。");
+  const page = authedPage as Page;
+
+  const stub = createServer((request, response) => {
+    if (request.url !== undefined && request.url.endsWith("/models")) {
+      const body = JSON.stringify({
+        object: "list",
+        data: [
+          {
+            id: "qwen2.5-coder",
+            context_length: 32768,
+            capabilities: { thinkingEffortSupported: true },
+          },
+          { id: "llama3", context_length: 8192 },
+        ],
+      });
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(body),
+      });
+      response.end(body);
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", () => resolve()));
+  const port = (stub.address() as AddressInfo).port;
+  const baseUrl = "http://127.0.0.1:" + String(port) + "/v1";
+
+  try {
+    await page.getByRole("button", { name: "模型与 API 设置", exact: true }).click();
+    await expect(page.locator(".settings-dialog")).toBeVisible({ timeout: 10_000 });
+
+    await page.locator(".settings-field select").first().selectOption("openai-compatible");
+    await page.locator(".settings-field input").first().fill(baseUrl);
+    await page.getByRole("button", { name: "测试连接" }).click();
+    await expect(page.locator(".settings-test-ok")).toContainText("连接成功", { timeout: 15_000 });
+    await expect(page.locator(".settings-test-ok")).toContainText("2 个模型");
+
+    await page.getByRole("button", { name: "拉取模型列表" }).click();
+    const modelButton = page.locator(".settings-model").filter({ hasText: "qwen2.5-coder" }).first();
+    await expect(modelButton).toBeVisible({ timeout: 15_000 });
+    await modelButton.click();
+
+    const effortSelect = page.locator(".settings-field select").nth(1);
+    await expect(effortSelect).toBeEnabled();
+    await effortSelect.selectOption("high");
+
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(page.locator(".settings-dialog")).toHaveCount(0, { timeout: 10_000 });
+    const chip = page.locator(".model-chip");
+    await expect(chip).toContainText("qwen2.5-coder");
+    await expect(chip).toContainText("high");
+  } finally {
+    await new Promise<void>((resolve) => stub.close(() => resolve()));
+  }
 });

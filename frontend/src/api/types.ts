@@ -141,3 +141,14 @@ export type ProbeModelsResponse = {
   models: ProbeModel[];
 };
 
+// POST /v1/settings/llm/test 的形状：连接失败也是 HTTP 200 + ok=false，
+// 失败原因走 error（不把网络/凭据问题伪装成表单校验错误）。
+export type LlmConnectionTest = {
+  ok: boolean;
+  provider: string;
+  base_url: string | null;
+  latency_ms: number;
+  models_count?: number;
+  error?: string;
+};
+

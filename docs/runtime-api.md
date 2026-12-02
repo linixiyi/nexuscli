@@ -78,6 +78,7 @@ uv run nexuscli worker --workers 2 --cwd .
 | GET | `/v1/settings/llm` | api_key / cookie | 生效中的 LLM 接入快照（provider/model/base_url/强度，api_key 仅掩码） |
 | POST | `/v1/settings/llm` | api_key / cookie+csrf | 保存 LLM 接入设置到用户配置层（provider/model/base_url/api_key/强度，下一个 turn 生效） |
 | POST | `/v1/settings/llm/models` | api_key / cookie+csrf | 探测 OpenAI-compatible 端点的 /models 列表（供模型选择，不落盘） |
+| POST | `/v1/settings/llm/test` | api_key / cookie+csrf | 测试 LLM 端点连通性：ok/latency/models_count 或 ok=false+error（HTTP 200） |
 | POST | `/v1/tasks` | api_key / cookie+csrf | 创建后台任务（mode=react/plan/team） |
 | GET | `/v1/tasks` | api_key / cookie | 后台任务列表 |
 | GET | `/v1/tasks/{task_id}` | api_key / cookie | 后台任务详情 |

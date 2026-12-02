@@ -16,6 +16,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
@@ -164,13 +165,62 @@ def _provider_option(provider: str) -> ProviderOption | None:
     return None
 
 
-def _effective_api_key(llm: LlmConfig, env: Mapping[str, str | None]) -> str:
-    if llm.api_key:
-        return llm.api_key
-    for name in _PROVIDER_KEY_ENVS.get(llm.provider.lower(), ()):
+def _provider_env_api_key(provider: str, env: Mapping[str, str | None]) -> str:
+    """Env-only key fallback, mirroring config._apply_env's precedence."""
+    generic = str(env.get("NEXUSCLI_API_KEY") or "").strip()
+    if generic:
+        return generic
+    for name in _PROVIDER_KEY_ENVS.get(provider.lower(), ()):
         value = str(env.get(name) or "").strip()
         if value:
             return value
+    return ""
+
+
+def effective_api_key(llm: LlmConfig, env: Mapping[str, str | None]) -> str:
+    """Effective key for the configured llm: config value, else env fallback.
+
+    Public because the Runtime API's pre-turn gate must use the same answer as
+    the settings snapshot; otherwise the panel says "configured" (env) while
+    every turn is rejected for an empty config key.
+    """
+    if llm.api_key:
+        return llm.api_key
+    return _provider_env_api_key(llm.provider, env)
+
+
+def _endpoint_identity(url: str | None) -> tuple[str, str, str] | None:
+    """Comparable (scheme, host, path) used for endpoint-equality checks."""
+    if not url:
+        return None
+    parts = urlsplit(url.strip().rstrip("/"))
+    if not parts.netloc:
+        return None
+    return (parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip("/"))
+
+
+def _auto_probe_key(
+    llm: LlmConfig,
+    provider: str,
+    base_url: str | None,
+    env: Mapping[str, str | None],
+) -> str:
+    """Attach a stored/env key only when the probe targets that key's endpoint.
+
+    Model discovery can hit an arbitrary user-typed URL; auto-attaching the
+    saved key to a *different* host would hand credentials to whatever that
+    host is. Same-endpoint probes keep the old convenience.
+    """
+    target = _endpoint_identity(base_url)
+    if target is None:
+        return ""
+    if provider == llm.provider.lower():
+        configured = _endpoint_identity(llm.base_url or _DEFAULT_BASE_URLS.get(provider))
+        if target == configured:
+            return effective_api_key(llm, env)
+    default = _endpoint_identity(_DEFAULT_BASE_URLS.get(provider))
+    if target == default:
+        return _provider_env_api_key(provider, env)
     return ""
 
 
@@ -181,7 +231,7 @@ def _api_key_source(
     env: Mapping[str, str | None],
 ) -> str:
     """Where the *effective* key comes from; never describes a shadowed layer."""
-    key = _effective_api_key(llm, env)
+    key = effective_api_key(llm, env)
     if not key:
         return "none"
     if llm.api_key:
@@ -250,7 +300,7 @@ def settings_snapshot(
     user_raw = _read_json_object(_user_config_path())
     project_path = _project_config_path(project_root)
     project_raw = _read_json_object(project_path) if project_path else None
-    key = _effective_api_key(llm, env_map)
+    key = effective_api_key(llm, env_map)
     option = _provider_option(provider)
     return {
         "provider": llm.provider,
@@ -371,12 +421,19 @@ def apply_settings(
     else:
         raise SettingsError("reasoning_effort 必须是字符串或 null")
 
+    # 清除密钥后让运行中进程与新启动进程一致：立即套用环境变量回退。
+    # 磁盘层仍然删除用户配置中的 key（updates 用 api_key），只有 runtime 副本回退；
+    # 否则快照会说“env 已配置”，而 _ensure_llm_key 按空 key 拒绝每个 turn。
+    runtime_api_key = api_key
+    if update_key and not api_key:
+        runtime_api_key = _provider_env_api_key(provider, env_map)
+
     new_llm = replace(
         llm,
         provider=provider,
         model=model,
         base_url=base_url,
-        api_key=api_key,
+        api_key=runtime_api_key,
         reasoning_effort=effort,
     )
 
@@ -418,14 +475,19 @@ def _write_user_llm(updates: dict[str, Any]) -> None:
             os.unlink(tmp_name)
 
 
-def probe_models(
+def _resolve_probe_target(
     config: NexusCliConfig,
-    payload: dict[str, Any],
-    *,
-    env: Mapping[str, str | None] | None = None,
-) -> dict[str, Any]:
-    """Fetch the model list for the provider/endpoint the user is editing."""
-    env_map = env if env is not None else dict(os.environ)
+    payload: Mapping[str, Any],
+    env_map: Mapping[str, str | None],
+) -> tuple[str, str, str]:
+    """Resolve (provider, base_url, api_key) for an endpoint probe.
+
+    Shared by :func:`probe_models` and :func:`test_connection` so the
+    provider/base_url/api_key precedence (payload → config → env defaults) and
+    the "can this provider be probed at all" gate stay single-sourced. Every
+    input problem raises :class:`SettingsError`, which the Runtime API maps to
+    400 for both endpoints.
+    """
     llm = config.llm
 
     provider_value = payload.get("provider", _UNSET)
@@ -448,15 +510,8 @@ def probe_models(
     key_value = payload.get("api_key", _UNSET)
     if isinstance(key_value, str) and key_value.strip():
         api_key = key_value.strip()
-    elif provider == llm.provider.lower():
-        api_key = _effective_api_key(llm, env_map)
     else:
-        api_key = ""
-        for name in _PROVIDER_KEY_ENVS.get(provider, ()):
-            value = str(env_map.get(name) or "").strip()
-            if value:
-                api_key = value
-                break
+        api_key = _auto_probe_key(llm, provider, base_url, env_map)
 
     if provider not in _PROBE_PROVIDERS:
         raise SettingsError(
@@ -465,6 +520,19 @@ def probe_models(
         )
     if not base_url:
         raise SettingsError("拉取模型列表需要 base_url")
+
+    return provider, base_url, api_key
+
+
+def probe_models(
+    config: NexusCliConfig,
+    payload: dict[str, Any],
+    *,
+    env: Mapping[str, str | None] | None = None,
+) -> dict[str, Any]:
+    """Fetch the model list for the provider/endpoint the user is editing."""
+    env_map = env if env is not None else dict(os.environ)
+    provider, base_url, api_key = _resolve_probe_target(config, payload, env_map)
 
     try:
         listings = fetch_available_models(base_url, api_key=api_key)
@@ -483,4 +551,45 @@ def probe_models(
             }
             for item in listings
         ],
+    }
+
+
+def test_connection(
+    config: NexusCliConfig,
+    payload: dict[str, Any],
+    *,
+    env: Mapping[str, str | None] | None = None,
+) -> dict[str, Any]:
+    """Probe the configured endpoint once and report reachability + latency.
+
+    Input problems (unknown provider without base_url, non-http(s) address,
+    empty provider, native Anthropic/Gemini clients) raise :class:`SettingsError`
+    exactly like :func:`probe_models` → HTTP 400. A *reachable-but-failing*
+    endpoint is a successful test with ``ok: False`` (HTTP 200) carrying the
+    gateway's readable reason, so the workbench can show it as a test result
+    instead of an error toast. ``ModelFetchError.reason`` never embeds the API
+    key (see :mod:`nexuscli.llm.openai_compatible`).
+    """
+    env_map = env if env is not None else dict(os.environ)
+    provider, base_url, api_key = _resolve_probe_target(config, payload, env_map)
+
+    started = time.perf_counter()
+    try:
+        listings = fetch_available_models(base_url, api_key=api_key)
+    except ModelFetchError as exc:
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return {
+            "ok": False,
+            "provider": provider,
+            "base_url": base_url,
+            "latency_ms": latency_ms,
+            "error": str(exc.reason or exc) or "连接测试失败",
+        }
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    return {
+        "ok": True,
+        "provider": provider,
+        "base_url": base_url,
+        "latency_ms": latency_ms,
+        "models_count": len(listings),
     }
