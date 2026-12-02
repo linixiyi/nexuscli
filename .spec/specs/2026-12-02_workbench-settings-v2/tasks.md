@@ -25,7 +25,7 @@
   - expect: green
   - origin: planned
 
-- [ ] task-0003 设置弹窗第二轮
+- [x] task-0003 设置弹窗第二轮
   - id: task-0003
   - boundary: frontend/src/views/SettingsDialog.tsx, frontend/src/api/settings.ts, frontend/src/api/types.ts, frontend/src/index.css, new:frontend/dist/**, frontend/dist/index.html
   - verify: `cd frontend && npm run build`
