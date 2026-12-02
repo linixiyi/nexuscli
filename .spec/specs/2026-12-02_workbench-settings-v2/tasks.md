@@ -18,7 +18,7 @@
   - behavior: 汇总四路只读审计（发布/CI、安全边界、工作台/Runtime API、测试与文档）与主会话复核，写 docs/research/2026-12-02_nexuscli-optimization-review.md。结构：摘要与评分；方法与证据边界；现状基线（CI 门禁、发布链、测试规模、工作台能力）；按 P0/P1/P2 排序的 findings，每条含证据 path:line、影响、建议、工作量 S/M/L、可机器验证命令；30/60/90 路线图；不建议做的事；上轮反馈（设置面板 v1）的落实与本轮 v2 的关系。至少 8 条带文件行号证据的建议，明确标注哪些旧建议已修复、哪些仍开放。
   - verify: `python3 -c "import pathlib; t=pathlib.Path('docs/research/2026-12-02_nexuscli-optimization-review.md').read_text(encoding='utf-8'); assert '## 2. 现状基线' in t and '## 7. 不建议做的事' in t; ev=sum(t.count(s) for s in ('.py:', '.md:', '.yml:', '.tsx:', '.ts:', '.json:')); assert ev >= 12, ev"`
 
-- [ ] task-0002 连接测试端点与设置写入语义
+- [x] task-0002 连接测试端点与设置写入语义
   - id: task-0002
   - boundary: src/nexuscli/runtime/llm_settings.py, src/nexuscli/runtime/api.py, tests/test_runtime_settings.py, docs/runtime-api.md
   - verify: `uv run --extra dev python -m pytest -q tests/test_runtime_settings.py && uv run python scripts/check_endpoint_docs.py`

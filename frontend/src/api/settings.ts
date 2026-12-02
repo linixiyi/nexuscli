@@ -2,7 +2,12 @@
 // 契约形状见 api/types.ts；本文件不发明端点。
 
 import { request } from "./client";
-import type { LlmSettings, LlmSettingsUpdate, ProbeModelsResponse } from "./types";
+import type {
+  LlmConnectionTest,
+  LlmSettings,
+  LlmSettingsUpdate,
+  ProbeModelsResponse,
+} from "./types";
 
 export function fetchLlmSettings(): Promise<LlmSettings> {
   return request<LlmSettings>("/v1/settings/llm");
@@ -18,6 +23,17 @@ export function probeModels(input: {
   api_key?: string;
 }): Promise<ProbeModelsResponse> {
   return request<ProbeModelsResponse>("/v1/settings/llm/models", {
+    method: "POST",
+    body: input,
+  });
+}
+
+export function testLlmConnection(input: {
+  provider: string;
+  base_url?: string | null;
+  api_key?: string;
+}): Promise<LlmConnectionTest> {
+  return request<LlmConnectionTest>("/v1/settings/llm/test", {
     method: "POST",
     body: input,
   });
