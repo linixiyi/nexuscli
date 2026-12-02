@@ -10,7 +10,7 @@
 
 ## 阶段 A：调研与后端
 
-- [ ] task-0001 项目优化调研报告
+- [x] task-0001 项目优化调研报告
   - id: task-0001
   - boundary: new:docs/research/2026-12-02_nexuscli-optimization-review.md
   - origin: planned
@@ -25,7 +25,7 @@
   - expect: green
   - origin: planned
 
-- [x] task-0003 设置弹窗第二轮
+- [ ] task-0003 设置弹窗第二轮
   - id: task-0003
   - boundary: frontend/src/views/SettingsDialog.tsx, frontend/src/api/settings.ts, frontend/src/api/types.ts, frontend/src/index.css, new:frontend/dist/**, frontend/dist/index.html
   - verify: `cd frontend && npm run build`
