@@ -11,6 +11,7 @@
 
 - **工作台「模型与 API 接入」**：顶栏齿轮 / composer 模型位打开设置弹窗，可切换 provider、base URL、API key（只写掩码）、模型（OpenAI-compatible 端点可在线拉取）与推理强度。新增 `GET/POST /v1/settings/llm` 与 `POST /v1/settings/llm/models`：读取面只回掩码与来源，写入面原子合并用户层 `~/.nexuscli/config.json` 并即时替换运行中 server 的 `config.llm`（下一个 turn 生效），环境变量/项目层覆盖以 warnings 点名。
 - **`llm.reasoning_effort` 持久化键 + `NEXUSCLI_REASONING_EFFORT`**：client factory 创建时套用强度；线上发送仍只限 `openai` / `openai-compatible` 类 provider（与 `/effort` 同一白名单），其他 provider 只保存不发送。REPL `/effort` 的档位词汇表抽到 `llm/effort.py` 作为单一事实源。
+- **工作台设置第二轮**：新增「当前接入」摘要卡、`POST /v1/settings/llm/test` 连接测试（成功带延迟/模型数，失败 200 + ok=false + 原因）、按探测到的模型能力驱动强度控件；同时修复清除密钥后快照/前置门口径不一致、切换 provider 带走旧端点、模型探测跨 host 自动外带已存密钥、并发保存丢更新。新增 Playwright 设置流程用例，e2e 13/13。
 
 ## [0.2.1] - 2026-11-08
 

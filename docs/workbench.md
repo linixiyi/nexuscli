@@ -73,26 +73,41 @@ cd frontend && npm ci && npm run build
   （本地与自定义端点必须显式填写）。API key 是**只写字段**：读取面只返回掩码与来源
   （用户配置 / 项目配置 / 环境变量），输入框留空表示保持不变；点「清除已保存密钥」
   后保存才会真正删除用户层密钥，执行时回落到环境变量。
+- **当前接入摘要**：弹窗顶部固定展示服务端生效值——provider、模型、生效端点、
+  密钥来源（用户配置 / 项目配置 / 环境变量 / 未配置）与强度是否随请求发送；表单保存后
+  才改变这些值，摘要不会把草稿伪装成已生效。
+- **连接测试**：API 区有独立的「测试连接」按钮，走 `POST /v1/settings/llm/test`：
+  可达返回 `ok=true` + 延迟 ms + 返回模型数；不可达 / 401 / 响应形状错误返回
+  `ok=false` + 可读 error（HTTP 仍是 200，作为领域结果展示，不冒充表单校验失败）。
+  只有输入非法（缺 base URL、非 http(s)、原生 provider 不支持探测）才是 400。
 - **模型**：可直接填写模型 ID；OpenAI-compatible 类端点提供「拉取模型列表」，
   与 REPL `/model` 的「API 拉取」共用 `GET {base_url}/models` 探测实现，列表项会
   标注网关声明的推理强度 / 视觉能力。Anthropic / Gemini 原生接口不是 OpenAI
-  `/models` 形状，弹窗会禁用拉取并提示直接填写模型名。
+  `/models` 形状，弹窗会禁用拉取与在线测试并提示直接填写模型名。
 - **AI 强度**：`off|minimal|low|medium|high|xhigh|max`，持久化为
-  `llm.reasoning_effort`。只有 `openai` / `openai-compatible` 类 provider 会把
-  `reasoning_effort` 发到线上（与 REPL `/effort` 同一白名单）；DeepSeek / GLM /
-  Kimi / Anthropic / Gemini 等只保存选择、不改变请求，弹窗内有明确提示。
+  `llm.reasoning_effort`。控件有双重门控：provider 是否会把 `reasoning_effort`
+  发到线上（与 REPL `/effort` 同一白名单：openai / openai-compatible 类），以及
+  所选模型在探测响应里是否声明 `capabilities.thinkingEffortSupported`。模型声明
+  `false` 时下拉禁用，且保存会拒绝「模型声明不支持 + 非默认强度」的组合；能力未声明
+  时回退到 provider 白名单，不猜测。DeepSeek / GLM / Kimi / Anthropic / Gemini 等
+  只保存选择、不改变请求，弹窗内有明确提示。
 - **持久化与生效**：写入用户层 `~/.nexuscli/config.json` 的 `llm` 段（临时文件
-  + `os.replace` 原子替换，0600），**不修改项目层文件**。保存后下一个 turn 使用
-  新 provider/model/强度；运行中的 turn 保留启动时的 client（与 REPL `/model`
-  切换语义一致）。环境变量与项目层配置的优先级高于用户层，弹窗把实际覆盖项列在
-  warnings 里（例如 `DEEPSEEK_API_KEY`、项目 `.nexuscli/config.json` 的
-  `llm.model`），避免「保存了但没生效」的静默错觉。
+  + `os.replace` 原子替换，0600），**不修改项目层文件**；保存的读-改-写整体串行化，
+  两个标签页同时保存不同字段不会互相覆盖。保存后下一个 turn 使用新 provider/model/
+  强度；运行中的 turn 保留启动时的 client（与 REPL `/model` 切换语义一致）。
+  「清除已保存密钥」会删除用户层 key，并让当前进程与新启动进程一样回落到环境变量
+  （前置门与快照同一口径；纯环境变量的 Anthropic / Gemini 实例不再被误拒）。切换
+  provider 会清空表单里的旧 base URL 与旧模型，避免请求继续打到上一个网关。
+- **凭证外发边界**：连接测试与模型拉取只有在目标端点等于已保存端点、或该 provider
+  的文档默认端点时，才会自动附带已保存/环境变量里的密钥；把 base URL 改成其他 host
+  时默认不带密钥（除非用户在表单里显式填写）。这条边界防止任意 URL 骗取 Authorization。
 - **安全边界**：设置端点与其他 `/v1/*` 一样走鉴权——浏览器通道是 HttpOnly cookie
   + `x-csrf-token`，外部自动化用 `x-api-key`；完整密钥不进入任何读响应，也不写日志。
 
-> 如实边界：当前设置弹窗不提供独立的「测试连接」按钮；「拉取模型列表」就是连通性
-> 探测（401、连接拒绝、响应形状错误都会以可读错误返回）。Anthropic / Gemini 的
-> 连接验证要等到第一次真实 turn。
+> 如实边界：Anthropic / Gemini 的模型发现不是 OpenAI `/models` 形状，设置弹窗
+> 无法在线测试或拉取（会禁用按钮并提示手填），它们的连通性要等第一次真实 turn；
+> 「测试连接」不验证模型是否可对话（可能通过 `/models` 但对具体模型返回 4xx），
+> 也不替代真实 turn 的鉴权/配额/参数校验。
 
 ## 端点与 API
 
@@ -114,6 +129,7 @@ cookie → 变更请求（POST）另带 `x-csrf-token` 头 → Origin 白名单�
 | GET `/v1/settings/llm` | 生效中的 LLM 接入快照：provider/model/base_url/强度、密钥掩码与来源、provider 选项表、覆盖警告 |
 | POST `/v1/settings/llm` | 保存 user 层 llm 配置并替换运行中 server 的 `config.llm`（下一个 turn 生效） |
 | POST `/v1/settings/llm/models` | 按当前或待保存端点探测 `GET {base_url}/models`（不落盘） |
+| POST `/v1/settings/llm/test` | 连接测试：可达返回 ok/latency_ms/models_count，失败返回 ok=false+error（HTTP 200） |
 | GET `/` 与非 `/v1/*` | 静态资源 / SPA 回退 / 空态页 |
 
 既有 threads / turns / tasks 端点见 [runtime-api.md](runtime-api.md)，不在此重复。
