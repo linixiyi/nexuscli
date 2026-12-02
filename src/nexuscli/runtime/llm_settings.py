@@ -202,7 +202,7 @@ def _endpoint_identity(url: str | None) -> tuple[str, str, str] | None:
 def _auto_probe_key(
     llm: LlmConfig,
     provider: str,
-    base_url: str,
+    base_url: str | None,
     env: Mapping[str, str | None],
 ) -> str:
     """Attach a stored/env key only when the probe targets that key's endpoint.

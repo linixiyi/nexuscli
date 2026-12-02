@@ -42,7 +42,7 @@
 
 ## 阶段 C：文档与质量门
 
-- [ ] task-0005 文档同步与全量门禁
+- [x] task-0005 文档同步与全量门禁
   - id: task-0005
   - boundary: docs/workbench.md, CHANGELOG.md
   - depends-on: task-0001, task-0002, task-0003, task-0004

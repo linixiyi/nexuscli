@@ -474,7 +474,6 @@ def test_reasoning_effort_env_is_loaded_into_llm_config(tmp_path, monkeypatch):
     assert config.llm.reasoning_effort == "high"
 
 
-
 # ---------------------------------------------------------------- 密钥语义 / 安全 / 并发
 
 
@@ -490,9 +489,7 @@ def test_clearing_key_falls_back_to_env_and_preflight_accepts(settings_server, m
     )
     assert status == 200
 
-    status, body = _request(
-        port, "POST", "/v1/settings/llm", headers=_auth(), body={"api_key": ""}
-    )
+    status, body = _request(port, "POST", "/v1/settings/llm", headers=_auth(), body={"api_key": ""})
     assert status == 200
     assert body["api_key"]["configured"] is True
     assert body["api_key"]["masked"] == "••••1234"
@@ -509,9 +506,7 @@ def test_clearing_key_without_env_disables_preflight(settings_server):
         port, "POST", "/v1/settings/llm", headers=_auth(), body={"api_key": "sk-saved-999999"}
     )
     assert status == 200
-    status, body = _request(
-        port, "POST", "/v1/settings/llm", headers=_auth(), body={"api_key": ""}
-    )
+    status, body = _request(port, "POST", "/v1/settings/llm", headers=_auth(), body={"api_key": ""})
     assert status == 200
     assert body["api_key"]["configured"] is False
     assert server.config.llm.api_key == ""
