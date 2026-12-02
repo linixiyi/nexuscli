@@ -32,7 +32,7 @@
   - depends-on: task-0002
   - origin: planned
 
-- [ ] task-0004 设置流程 e2e
+- [x] task-0004 设置流程 e2e
   - id: task-0004
   - boundary: frontend/e2e/workbench.spec.ts
   - depends-on: task-0002, task-0003
