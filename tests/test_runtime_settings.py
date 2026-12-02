@@ -1,7 +1,8 @@
 """Runtime 工作台 LLM 设置端点（/v1/settings/llm）的契约测试。
 
 覆盖读取面（掩码/来源/能力）、写入面（用户层合并、live 生效、CSRF）、
-模型探测（成功/失败/不支持 provider）与校验错误的 400 映射。
+模型探测（成功/失败/不支持 provider）、连接测试（ok/latency/失败文案，HTTP 200
+不映射 4xx）与校验错误的 400 映射。
 """
 
 from __future__ import annotations
@@ -353,6 +354,117 @@ def test_models_probe_rejects_native_providers(settings_server):
     assert "暂不支持" in str(body.get("error"))
 
 
+# ---------------------------------------------------------------- 连接测试
+
+
+def test_connection_test_reports_ok_latency_and_models_count(settings_server, monkeypatch):
+    _server, port, _tmp = settings_server
+    captured: dict[str, object] = {}
+
+    def fake_fetch(base_url: str, api_key: str = "", **_kwargs):
+        captured["base_url"] = base_url
+        captured["api_key"] = api_key
+        return [
+            ModelListingProfile(model="qwen2.5-coder", context_window=32768),
+            ModelListingProfile(model="llama3", context_window=8192),
+        ]
+
+    monkeypatch.setattr(llm_settings, "fetch_available_models", fake_fetch)
+    status, body = _request(
+        port,
+        "POST",
+        "/v1/settings/llm/test",
+        headers=_auth(),
+        body={
+            "provider": "openai-compatible",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "api_key": "sk-local-probe-key",
+        },
+    )
+    assert status == 200
+    assert body["ok"] is True
+    assert body["provider"] == "openai-compatible"
+    assert body["base_url"] == "http://127.0.0.1:11434/v1"
+    assert body["models_count"] == 2
+    assert body["latency_ms"] >= 0
+    assert captured["base_url"] == "http://127.0.0.1:11434/v1"
+    assert captured["api_key"] == "sk-local-probe-key"
+
+
+def test_connection_test_returns_ok_false_instead_of_4xx(settings_server, monkeypatch):
+    _server, port, _tmp = settings_server
+
+    def failing_fetch(*_args, **_kwargs):
+        raise ModelFetchError("网关返回 HTTP 401")
+
+    monkeypatch.setattr(llm_settings, "fetch_available_models", failing_fetch)
+    secret = "sk-should-not-leak-1234"
+    status, body = _request(
+        port,
+        "POST",
+        "/v1/settings/llm/test",
+        headers=_auth(),
+        body={"provider": "deepseek", "api_key": secret},
+    )
+    assert status == 200
+    assert body["ok"] is False
+    assert "401" in str(body["error"])
+    assert body["latency_ms"] >= 0
+    assert secret not in json.dumps(body, ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    ("payload", "needle"),
+    [
+        ({"provider": "openai-compatible", "base_url": "ftp://x"}, "base_url"),
+        ({"provider": "anthropic"}, "暂不支持"),
+        ({"provider": ""}, "provider 不能为空"),
+    ],
+)
+def test_connection_test_rejects_invalid_targets(settings_server, payload, needle):
+    _server, port, _tmp = settings_server
+    status, body = _request(
+        port,
+        "POST",
+        "/v1/settings/llm/test",
+        headers=_auth(),
+        body=payload,
+    )
+    assert status == 400, (payload, body)
+    assert needle in str(body.get("error"))
+
+
+def test_connection_test_requires_csrf_on_cookie_channel(settings_server, monkeypatch):
+    server, port, _tmp = settings_server
+    monkeypatch.setattr(
+        llm_settings,
+        "fetch_available_models",
+        lambda *_args, **_kwargs: [
+            ModelListingProfile(model="qwen2.5-coder", context_window=32768)
+        ],
+    )
+    cookie, csrf = _bootstrap_cookie(port, server.web_session.bootstrap_token)
+    body = {"provider": "openai-compatible", "base_url": "http://127.0.0.1:11434/v1"}
+    status, _payload = _request(
+        port,
+        "POST",
+        "/v1/settings/llm/test",
+        headers={"cookie": cookie},
+        body=body,
+    )
+    assert status == 403
+    status, payload = _request(
+        port,
+        "POST",
+        "/v1/settings/llm/test",
+        headers={"cookie": cookie, "x-csrf-token": csrf},
+        body=body,
+    )
+    assert status == 200
+    assert payload["ok"] is True
+    assert payload["models_count"] == 1
+
+
 # ---------------------------------------------------------------- 配置加载
 
 
@@ -360,6 +472,133 @@ def test_reasoning_effort_env_is_loaded_into_llm_config(tmp_path, monkeypatch):
     monkeypatch.setenv("NEXUSCLI_REASONING_EFFORT", "high")
     config = load_config(project_root=tmp_path)
     assert config.llm.reasoning_effort == "high"
+
+
+
+# ---------------------------------------------------------------- 密钥语义 / 安全 / 并发
+
+
+def test_clearing_key_falls_back_to_env_and_preflight_accepts(settings_server, monkeypatch):
+    server, port, _tmp = settings_server
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "env-fallback-1234")
+    status, _body = _request(
+        port,
+        "POST",
+        "/v1/settings/llm",
+        headers=_auth(),
+        body={"api_key": "sk-saved-999999"},
+    )
+    assert status == 200
+
+    status, body = _request(
+        port, "POST", "/v1/settings/llm", headers=_auth(), body={"api_key": ""}
+    )
+    assert status == 200
+    assert body["api_key"]["configured"] is True
+    assert body["api_key"]["masked"] == "••••1234"
+    assert body["api_key"]["source"] == "env:DEEPSEEK_API_KEY"
+    # 运行中进程的 runtime 副本回退到 env；磁盘层确实删掉了保存的 key
+    assert server.config.llm.api_key == "env-fallback-1234"
+    assert "api_key" not in _user_config(Path.home())["llm"]
+    server._ensure_llm_key()  # 与快照同口径：不因 config key 为空而拒绝
+
+
+def test_clearing_key_without_env_disables_preflight(settings_server):
+    server, port, _tmp = settings_server
+    status, _body = _request(
+        port, "POST", "/v1/settings/llm", headers=_auth(), body={"api_key": "sk-saved-999999"}
+    )
+    assert status == 200
+    status, body = _request(
+        port, "POST", "/v1/settings/llm", headers=_auth(), body={"api_key": ""}
+    )
+    assert status == 200
+    assert body["api_key"]["configured"] is False
+    assert server.config.llm.api_key == ""
+    with pytest.raises(ValueError):
+        server._ensure_llm_key()
+
+
+def test_anthropic_env_only_key_passes_preflight(settings_server, monkeypatch):
+    server, _port, _tmp = settings_server
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-env-only")
+    server.config.llm.provider = "anthropic"
+    server.config.llm.api_key = ""
+    server._ensure_llm_key()  # factory 本就从 env 读；前置门此前会误拒
+
+
+def test_probe_does_not_send_saved_key_to_a_different_host(settings_server, monkeypatch):
+    server, port, _tmp = settings_server
+    captured: list[tuple[str, str]] = []
+
+    def fake_fetch(base_url: str, api_key: str = "", **_kwargs):
+        captured.append((base_url, api_key))
+        return [ModelListingProfile(model="m1", context_window=8192)]
+
+    monkeypatch.setattr(llm_settings, "fetch_available_models", fake_fetch)
+    status, _body = _request(
+        port,
+        "POST",
+        "/v1/settings/llm",
+        headers=_auth(),
+        body={"provider": "deepseek", "model": "deepseek-v4-flash", "api_key": "sk-saved-123456"},
+    )
+    assert status == 200
+
+    # 不同 host：不得自动外带已保存密钥
+    status, _body = _request(
+        port,
+        "POST",
+        "/v1/settings/llm/models",
+        headers=_auth(),
+        body={"provider": "deepseek", "base_url": "http://127.0.0.1:9/v1"},
+    )
+    assert status == 200
+    assert captured[-1] == ("http://127.0.0.1:9/v1", "")
+
+    # 显式在 payload 里给密钥：这是用户明确选择，允许发送
+    status, _body = _request(
+        port,
+        "POST",
+        "/v1/settings/llm/models",
+        headers=_auth(),
+        body={
+            "provider": "deepseek",
+            "base_url": "http://127.0.0.1:9/v1",
+            "api_key": "sk-explicit-777",
+        },
+    )
+    assert status == 200
+    assert captured[-1][1] == "sk-explicit-777"
+
+
+def test_concurrent_settings_saves_do_not_lose_updates(settings_server, monkeypatch):
+    server, port, _tmp = settings_server
+    real_write = llm_settings._write_user_llm
+
+    def slow_write(updates):
+        # 放大读-改-写窗口：锁外实现会在这里交错，丢掉其中一个字段
+        time.sleep(0.3)
+        real_write(updates)
+
+    monkeypatch.setattr(llm_settings, "_write_user_llm", slow_write)
+    results: list[tuple[int, dict[str, object]]] = []
+
+    def save(body: dict[str, object]) -> None:
+        results.append(_request(port, "POST", "/v1/settings/llm", headers=_auth(), body=body))
+
+    first = threading.Thread(target=save, args=({"model": "model-alpha"},))
+    second = threading.Thread(target=save, args=({"reasoning_effort": "high"},))
+    first.start()
+    second.start()
+    first.join(timeout=10)
+    second.join(timeout=10)
+
+    assert [status for status, _payload in results] == [200, 200]
+    saved = _user_config(Path.home())
+    assert saved["llm"]["model"] == "model-alpha"
+    assert saved["llm"]["reasoning_effort"] == "high"
+    assert server.config.llm.model == "model-alpha"
 
 
 def test_deepseek_client_stores_effort_but_does_not_send_it(tmp_path):

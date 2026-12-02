@@ -188,6 +188,12 @@ ROUTE_MANIFEST: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "POST",
+        "/v1/settings/llm/test",
+        "api_key / cookie+csrf",
+        "测试 LLM 端点连通性：ok/latency/models_count 或 ok=false+error（HTTP 200）",
+    ),
+    (
+        "POST",
         "/v1/tasks",
         "api_key / cookie+csrf",
         "创建后台任务（mode=react/plan/team）",
@@ -742,10 +748,12 @@ class RuntimeApiServer:
                     ),
                 )
             elif method == "POST" and path == "/v1/settings/llm":
-                new_llm, warnings = llm_settings.apply_settings(
-                    self.config, body, project_root=self.cwd, env=dict(os.environ)
-                )
+                # 读-改-写必须在同一把锁内：两个标签页同时保存不同字段时，
+                # 锁外读盘会互相覆盖（丢更新）。文件写入是低频操作，可接受持锁。
                 with self._settings_lock:
+                    new_llm, warnings = llm_settings.apply_settings(
+                        self.config, body, project_root=self.cwd, env=dict(os.environ)
+                    )
                     self.config.llm = new_llm
                 snapshot = llm_settings.settings_snapshot(
                     self.config, project_root=self.cwd, env=dict(os.environ)
@@ -756,6 +764,15 @@ class RuntimeApiServer:
                     request,
                     200,
                     llm_settings.probe_models(self.config, body, env=dict(os.environ)),
+                )
+            elif method == "POST" and path == "/v1/settings/llm/test":
+                # 连接测试把「端点可达但对端报错」也视为成功响应（HTTP 200 +
+                # ok=false），仅输入非法经 SettingsError → 400；不要把 4xx 当成
+                # 测试失败，前端需要 error 文案而不是错误提示。
+                _send_json(
+                    request,
+                    200,
+                    llm_settings.test_connection(self.config, body, env=dict(os.environ)),
                 )
             elif method == "POST" and path == "/v1/tasks":
                 prompt = str(body.get("message") or body.get("prompt") or "")
@@ -1330,7 +1347,10 @@ class RuntimeApiServer:
             return [dict(event) for event in self._task_events.get(task_id, [])]
 
     def _ensure_llm_key(self) -> None:
-        if not self.config.llm.api_key:
+        # 与设置快照同一口径：config key 为空时允许 provider/通用环境变量回退
+        # （anthropic/gemini 的 factory 分支本就从 env 取 key）。只看
+        # config.llm.api_key 会让“面板显示已配置、turn 一律被拒”的不一致复现。
+        if not llm_settings.effective_api_key(self.config.llm, dict(os.environ)):
             raise ValueError(
                 "NEXUSCLI_API_KEY is not configured. Runtime turns/tasks need a working LLM key."
             )
