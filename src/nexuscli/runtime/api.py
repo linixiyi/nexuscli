@@ -29,7 +29,7 @@ from nexuscli.hooks import trust
 from nexuscli.llm import create_llm_client
 from nexuscli.net_guards import is_loopback_origin
 from nexuscli.prompt import PromptAssembler
-from nexuscli.runtime import reads
+from nexuscli.runtime import llm_settings, reads
 from nexuscli.runtime.approvals import (
     APPROVAL_INPUT_MAX_BYTES,
     ApprovalBridge,
@@ -169,6 +169,24 @@ ROUTE_MANIFEST: tuple[tuple[str, str, str, str], ...] = (
         "会话权限变更（expected_revision 乐观锁，即时重判挂起审批）",
     ),
     (
+        "GET",
+        "/v1/settings/llm",
+        "api_key / cookie",
+        "生效中的 LLM 接入快照（provider/model/base_url/强度，api_key 仅掩码）",
+    ),
+    (
+        "POST",
+        "/v1/settings/llm",
+        "api_key / cookie+csrf",
+        "保存 LLM 接入设置到用户配置层（provider/model/base_url/api_key/强度，下一个 turn 生效）",
+    ),
+    (
+        "POST",
+        "/v1/settings/llm/models",
+        "api_key / cookie+csrf",
+        "探测 OpenAI-compatible 端点的 /models 列表（供模型选择，不落盘）",
+    ),
+    (
         "POST",
         "/v1/tasks",
         "api_key / cookie+csrf",
@@ -259,6 +277,10 @@ class RuntimeApiServer:
         # （_run_turn/_run_task）清空对应 scope，授权不外溢到下一个 run。
         self._run_scope_grants: dict[str, set[str]] = {}
         self._run_scope_guard = threading.Lock()
+        # 设置写入与 turn 构造竞争同一个 config.llm：写入方整体替换该字段，
+        # 读取方（_run_turn/_run_task）在构造 client 时取一次快照，已在跑的 turn
+        # 保持自己的 client（与 REPL /model 的语义一致）。
+        self._settings_lock = threading.Lock()
         # F14 工作台会话：一次性口令 + HttpOnly cookie + csrf（kitagent 模型）
         self.web_session = WebSession()
         # A6 会话权限模式（Ported from kitagent (MIT, zed123214/kitagent)
@@ -711,6 +733,30 @@ class RuntimeApiServer:
                             "resolved",
                         )
                     _send_json(request, 200, {**state, "rechecked": rechecked})
+            elif method == "GET" and path == "/v1/settings/llm":
+                _send_json(
+                    request,
+                    200,
+                    llm_settings.settings_snapshot(
+                        self.config, project_root=self.cwd, env=dict(os.environ)
+                    ),
+                )
+            elif method == "POST" and path == "/v1/settings/llm":
+                new_llm, warnings = llm_settings.apply_settings(
+                    self.config, body, project_root=self.cwd, env=dict(os.environ)
+                )
+                with self._settings_lock:
+                    self.config.llm = new_llm
+                snapshot = llm_settings.settings_snapshot(
+                    self.config, project_root=self.cwd, env=dict(os.environ)
+                )
+                _send_json(request, 200, {**snapshot, "saved": True, "warnings": warnings})
+            elif method == "POST" and path == "/v1/settings/llm/models":
+                _send_json(
+                    request,
+                    200,
+                    llm_settings.probe_models(self.config, body, env=dict(os.environ)),
+                )
             elif method == "POST" and path == "/v1/tasks":
                 prompt = str(body.get("message") or body.get("prompt") or "")
                 if not prompt:

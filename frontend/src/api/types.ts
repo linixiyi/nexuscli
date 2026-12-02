@@ -83,3 +83,61 @@ export type SseFrame = {
   event: string;
   data: Record<string, unknown>;
 };
+
+// ---------------------------------------------------------------- LLM 设置
+// 与 runtime/llm_settings.py 的 settings_snapshot() 形状对齐；api_key 只有掩码，
+// 完整密钥从不回传（写入是一次性的 POST 字段）。
+
+export type LlmProviderOption = {
+  id: string;
+  label: string;
+  default_base_url: string | null;
+  api_key_env: string | null;
+  requires_base_url: boolean;
+  effort_wire: boolean;
+  probe_supported: boolean;
+};
+
+export type LlmApiKeyInfo = {
+  configured: boolean;
+  masked: string | null;
+  source: string;
+};
+
+export type LlmSettings = {
+  provider: string;
+  provider_label: string;
+  model: string;
+  base_url: string | null;
+  effective_base_url: string | null;
+  api_key: LlmApiKeyInfo;
+  reasoning_effort: string | null;
+  effort_supported: boolean;
+  effort_levels: string[];
+  providers: LlmProviderOption[];
+  config_path: string;
+  warnings: string[];
+  saved?: boolean;
+};
+
+export type LlmSettingsUpdate = {
+  provider: string;
+  model: string;
+  base_url?: string | null;
+  api_key?: string;
+  reasoning_effort?: string | null;
+};
+
+export type ProbeModel = {
+  id: string;
+  context_window: number;
+  effort_supported: boolean | null;
+  vision: boolean | null;
+};
+
+export type ProbeModelsResponse = {
+  provider: string;
+  base_url: string;
+  models: ProbeModel[];
+};
+

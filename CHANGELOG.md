@@ -5,6 +5,13 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- **工作台「模型与 API 接入」**：顶栏齿轮 / composer 模型位打开设置弹窗，可切换 provider、base URL、API key（只写掩码）、模型（OpenAI-compatible 端点可在线拉取）与推理强度。新增 `GET/POST /v1/settings/llm` 与 `POST /v1/settings/llm/models`：读取面只回掩码与来源，写入面原子合并用户层 `~/.nexuscli/config.json` 并即时替换运行中 server 的 `config.llm`（下一个 turn 生效），环境变量/项目层覆盖以 warnings 点名。
+- **`llm.reasoning_effort` 持久化键 + `NEXUSCLI_REASONING_EFFORT`**：client factory 创建时套用强度；线上发送仍只限 `openai` / `openai-compatible` 类 provider（与 `/effort` 同一白名单），其他 provider 只保存不发送。REPL `/effort` 的档位词汇表抽到 `llm/effort.py` 作为单一事实源。
+
 ## [0.2.1] - 2026-11-08
 
 发布链与执行安全加固（spec 2026-11-07_fix-nexuscli-release-hardening）。

@@ -58,6 +58,41 @@ cd frontend && npm ci && npm run build
   「仍在等待模型响应…」提示（不改变 busy 语义、不自动取消）；无标题 REPL 会话回放
   条目回退显示「会话 <日期时间>」；运行报告的「执行事实与来源」逐工具列出，点击
   跳转执行详情
+- **模型与 API 接入**（2026-12-02）：顶栏齿轮或 composer 左下角模型位打开设置弹窗，
+  可切换 provider / API 地址 / API key（只写不回读）/ 模型（OpenAI-compatible 端点可
+  在线拉取）/ 推理强度；保存写用户配置层，下一个 turn 生效
+
+## 模型与 API 接入
+
+工作台不要求先用环境变量或手改 config 才能换模型：顶栏齿轮、或 composer 左下角的
+模型位（显示 `模型名` + 当前强度角标）打开同一个「模型与 API 接入」弹窗。
+
+- **API 接入**：provider 列表与 CLI 的 factory 分支一一对应（DeepSeek / OpenAI /
+  自定义 OpenAI-compatible / 智谱 GLM / Kimi / StepFun / Anthropic / Gemini /
+  Ollama / llama.cpp / 其他本地网关）。base URL 留空时回落到该 provider 的默认端点
+  （本地与自定义端点必须显式填写）。API key 是**只写字段**：读取面只返回掩码与来源
+  （用户配置 / 项目配置 / 环境变量），输入框留空表示保持不变；点「清除已保存密钥」
+  后保存才会真正删除用户层密钥，执行时回落到环境变量。
+- **模型**：可直接填写模型 ID；OpenAI-compatible 类端点提供「拉取模型列表」，
+  与 REPL `/model` 的「API 拉取」共用 `GET {base_url}/models` 探测实现，列表项会
+  标注网关声明的推理强度 / 视觉能力。Anthropic / Gemini 原生接口不是 OpenAI
+  `/models` 形状，弹窗会禁用拉取并提示直接填写模型名。
+- **AI 强度**：`off|minimal|low|medium|high|xhigh|max`，持久化为
+  `llm.reasoning_effort`。只有 `openai` / `openai-compatible` 类 provider 会把
+  `reasoning_effort` 发到线上（与 REPL `/effort` 同一白名单）；DeepSeek / GLM /
+  Kimi / Anthropic / Gemini 等只保存选择、不改变请求，弹窗内有明确提示。
+- **持久化与生效**：写入用户层 `~/.nexuscli/config.json` 的 `llm` 段（临时文件
+  + `os.replace` 原子替换，0600），**不修改项目层文件**。保存后下一个 turn 使用
+  新 provider/model/强度；运行中的 turn 保留启动时的 client（与 REPL `/model`
+  切换语义一致）。环境变量与项目层配置的优先级高于用户层，弹窗把实际覆盖项列在
+  warnings 里（例如 `DEEPSEEK_API_KEY`、项目 `.nexuscli/config.json` 的
+  `llm.model`），避免「保存了但没生效」的静默错觉。
+- **安全边界**：设置端点与其他 `/v1/*` 一样走鉴权——浏览器通道是 HttpOnly cookie
+  + `x-csrf-token`，外部自动化用 `x-api-key`；完整密钥不进入任何读响应，也不写日志。
+
+> 如实边界：当前设置弹窗不提供独立的「测试连接」按钮；「拉取模型列表」就是连通性
+> 探测（401、连接拒绝、响应形状错误都会以可读错误返回）。Anthropic / Gemini 的
+> 连接验证要等到第一次真实 turn。
 
 ## 端点与 API
 
@@ -76,6 +111,9 @@ cookie → 变更请求（POST）另带 `x-csrf-token` 头 → Origin 白名单�
 | GET `/v1/usage/summary?days=N` | usage 聚合（`UsageStore.stats` 原样形状） |
 | GET `/v1/approvals` | 挂起审批列表 |
 | POST `/v1/approvals/{id}/decision` | 审批决策：`approve` / `deny` / `approve_run`（本次 run 内放行）/ `approve_auto`（切到 auto/full access 并即时重判挂起审批） |
+| GET `/v1/settings/llm` | 生效中的 LLM 接入快照：provider/model/base_url/强度、密钥掩码与来源、provider 选项表、覆盖警告 |
+| POST `/v1/settings/llm` | 保存 user 层 llm 配置并替换运行中 server 的 `config.llm`（下一个 turn 生效） |
+| POST `/v1/settings/llm/models` | 按当前或待保存端点探测 `GET {base_url}/models`（不落盘） |
 | GET `/` 与非 `/v1/*` | 静态资源 / SPA 回退 / 空态页 |
 
 既有 threads / turns / tasks 端点见 [runtime-api.md](runtime-api.md)，不在此重复。

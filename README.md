@@ -334,7 +334,7 @@ HTTP 类 MCP server 支持 OAuth 2.0 授权码 + PKCE（令牌落盘 `~/.nexuscl
 
 ## 🖥️ 可视化工作台
 
-浏览器里的工作台：会话回放、实时事件流（SSE）、任务面板、usage 统计、Web 审批与发起 turn。
+浏览器里的工作台：会话回放、实时事件流（SSE）、任务面板、usage 统计、Web 审批与发起 turn；顶栏齿轮 / composer 模型位可切换 provider、API 地址、密钥、模型与推理强度（保存到用户配置层，下一个 turn 生效）。
 
 ```bash
 NEXUSCLI_RUNTIME_API_KEY=dev-key uv run nexuscli serve --workbench --port 8080

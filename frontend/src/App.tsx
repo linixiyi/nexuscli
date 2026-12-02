@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState, type JSX } from "react";
-import { ChevronRight, Menu, Radio, SquareTerminal } from "lucide-react";
+import { ChevronRight, Menu, Radio, Settings, SquareTerminal } from "lucide-react";
 
 import { ApiError } from "./api/client";
 import { listApprovals, type PendingApproval } from "./api/approvals";
+import { fetchLlmSettings } from "./api/settings";
+import type { LlmSettings } from "./api/types";
 import { useWorkbench } from "./useWorkbench";
 import { ChatPanel } from "./views/ChatPanel";
 import { Inspector } from "./views/Inspector";
 import { ReplayView } from "./views/ReplayView";
+import { SettingsDialog } from "./views/SettingsDialog";
 import { Sidebar, type SidebarRoute } from "./views/Sidebar";
 import { TasksView } from "./views/TasksView";
 import { UsageView } from "./views/UsageView";
@@ -72,6 +75,9 @@ export function App(): JSX.Element {
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  // 模型与 API 设置（/v1/settings/llm）：顶栏齿轮与 composer 模型位共用同一弹窗。
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [llmSettings, setLlmSettings] = useState<LlmSettings | null>(null);
 
   useEffect(() => {
     const onHash = (): void => setRoute(readRoute());
@@ -98,6 +104,26 @@ export function App(): JSX.Element {
       clearInterval(timer);
     };
   }, [wb.auth.phase, refreshApprovals]);
+
+  // 设置快照只在认证就绪后读一次；保存成功由 SettingsDialog 回传最新快照。
+  useEffect(() => {
+    if (wb.auth.phase !== "ready") {
+      return;
+    }
+    let cancelled = false;
+    fetchLlmSettings()
+      .then((snapshot) => {
+        if (!cancelled) {
+          setLlmSettings(snapshot);
+        }
+      })
+      .catch(() => {
+        // 设置读取失败不阻塞主流程；顶栏仍可手动打开弹窗重试。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [wb.auth.phase]);
 
   const onDecision = useCallback(
     (id: string): void => {
@@ -176,6 +202,18 @@ export function App(): JSX.Element {
             <strong>{breadcrumbTitle}</strong>
           </div>
           <div className="topbar-right">
+            <button
+              className="icon-button"
+              aria-label="模型与 API 设置"
+              title={
+                llmSettings !== null
+                  ? llmSettings.provider_label + " · " + llmSettings.model
+                  : "模型与 API 设置"
+              }
+              onClick={() => setSettingsOpen(true)}
+            >
+              <Settings size={18} />
+            </button>
             <span className={`connection-pill ${online ? "online" : ""}`}>
               <span className="status-dot" />
               {connectionText}
@@ -227,6 +265,9 @@ export function App(): JSX.Element {
                 canPost={canPost}
                 disabledHint={disabledHint}
                 waitingApproval={approvals.length > 0}
+                modelLabel={llmSettings?.model ?? null}
+                effortLabel={llmSettings?.reasoning_effort ?? null}
+                onOpenSettings={() => setSettingsOpen(true)}
                 onSend={wb.startTurn}
               />
               {route.kind === "thread" && (
@@ -256,6 +297,11 @@ export function App(): JSX.Element {
           <span>NexusCLI Runtime API</span>
         </footer>
       </main>
+      <SettingsDialog
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={setLlmSettings}
+      />
     </div>
   );
 }

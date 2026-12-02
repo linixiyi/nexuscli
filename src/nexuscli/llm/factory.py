@@ -4,6 +4,7 @@ import os
 
 from nexuscli.config import LlmConfig
 from nexuscli.llm.anthropic import AnthropicClient
+from nexuscli.llm.effort import EFFORT_LEVELS
 from nexuscli.llm.google import GoogleGeminiClient
 from nexuscli.llm.local import LocalProviderClient
 from nexuscli.llm.model_profiles import DEFAULT_MODEL_PROFILES
@@ -67,7 +68,7 @@ MODEL_CONTEXT_WINDOWS = {
 OFFLINE_DEMO_ENV_VAR = "NEXUSCLI_OFFLINE_DEMO"
 
 
-def create_llm_client(
+def _build_client(
     config: LlmConfig,
     *,
     # The root-level telemetry switch rides on this keyword because the
@@ -282,6 +283,40 @@ def create_llm_client(
         f"unknown LLM provider {config.provider!r} without a base_url. "
         f"Set llm.base_url or use one of: {valid}"
     )
+
+
+def create_llm_client(
+    config: LlmConfig,
+    *,
+    telemetry_enabled: bool = False,
+) -> (
+    OpenAICompatibleClient
+    | AnthropicClient
+    | GoogleGeminiClient
+    | LocalProviderClient
+    | OfflineDemoProvider
+):
+    """Build the configured client and transfer the persisted effort level."""
+    client = _build_client(config, telemetry_enabled=telemetry_enabled)
+    return _apply_reasoning_effort(client, config)
+
+
+def _apply_reasoning_effort(client, config: LlmConfig):
+    """Copy llm.reasoning_effort onto a freshly built client.
+
+    Mirrors the /effort live switch: the client stores the level everywhere
+    the field exists, while the request builder still gates the wire field by
+    provider (llm.effort.EFFORT_WIRE_PROVIDERS) so a stored level can never be
+    silently sent to a backend that rejects it.
+    """
+    level = (config.reasoning_effort or "").strip().lower()
+    if not level or level not in EFFORT_LEVELS:
+        return client
+    if not hasattr(client, "reasoning_effort"):
+        return client
+    client.reasoning_effort = None if level == "off" else level
+    client.reasoning_effort_explicit_off = level == "off"
+    return client
 
 
 def _google_profile_context_window(model: str) -> int:

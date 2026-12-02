@@ -77,10 +77,23 @@ type Props = {
   disabledHint: string | null;
   /** U4（2026-10-27_workbench-ux-iteration）：存在挂起审批（approvals 轮询非空）。 */
   waitingApproval: boolean;
+  modelLabel: string | null;
+  effortLabel: string | null;
+  onOpenSettings: () => void;
   onSend: (message: string, mode: ComposerMode) => Promise<boolean>;
 };
 
-export function ChatPanel({ workbench, busy, canPost, disabledHint, waitingApproval, onSend }: Props): JSX.Element {
+export function ChatPanel({
+  workbench,
+  busy,
+  canPost,
+  disabledHint,
+  waitingApproval,
+  modelLabel,
+  effortLabel,
+  onOpenSettings,
+  onSend,
+}: Props): JSX.Element {
   const threadId = workbench?.threadId ?? "";
   const draftKey = `nexuscli:draft:${threadId || "new"}`;
   const [draft, setDraft] = useState(() => sessionStorage.getItem(draftKey) ?? "");
@@ -261,11 +274,14 @@ export function ChatPanel({ workbench, busy, canPost, disabledHint, waitingAppro
       <Composer
         draft={draft}
         mode={mode}
+        modelLabel={modelLabel}
+        effortLabel={effortLabel}
         busy={busy}
         canPost={canPost}
         disabledHint={disabledHint}
         onDraftChange={editDraft}
         onModeChange={setMode}
+        onOpenSettings={onOpenSettings}
         onSend={send}
       />
       <div className="input-hint">

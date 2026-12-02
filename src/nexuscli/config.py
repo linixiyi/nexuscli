@@ -37,6 +37,12 @@ class LlmConfig:
     # support on, False forces it off, None falls back to the model-name
     # heuristic. /model fills this from the gateway's capabilities.vision.
     vision: bool | None = None
+    # Session-scoped thinking level (off/minimal/low/medium/high/xhigh/max),
+    # applied by the client factory. Only the providers in
+    # nexuscli.llm.effort.EFFORT_WIRE_PROVIDERS actually forward the field;
+    # the Runtime API settings surface reports that capability instead of
+    # implying every provider honors it.
+    reasoning_effort: str | None = None
 
 
 @dataclass(slots=True)
@@ -539,6 +545,7 @@ def _apply_env(data: dict[str, Any], env: dict[str, str | None]) -> dict[str, An
         ("NEXUSCLI_CONTEXT_WINDOW", "context_window", int),
         ("NEXUSCLI_MAX_TOKENS", "max_tokens", int),
         ("NEXUSCLI_TEMPERATURE", "temperature", float),
+        ("NEXUSCLI_REASONING_EFFORT", "reasoning_effort", str),
     ]
     for env_key, config_key, caster in mappings:
         raw = env.get(env_key)

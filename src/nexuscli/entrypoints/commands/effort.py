@@ -10,46 +10,17 @@ from __future__ import annotations
 
 from rich.console import Console
 
-# Ordered low→high; the cycle and clamping both read this order.
-EFFORT_LEVELS: tuple[str, ...] = (
-    "off",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
+from nexuscli.llm.effort import (
+    EFFORT_ALIASES,
+    EFFORT_LEVELS,
+    effort_reaches_wire,
+    next_effort_level,
+    supports_effort,
 )
 
-# Legacy four-level spelling kept as aliases so old fingers and old docs land.
-_ALIASES = {"default": None, "clear": "off", "none": "off"}
-
-
-def next_effort_level(current: str | None) -> str:
-    """The level after ``current`` in the cycle; None/unset starts at ``low``."""
-    if current is None or current == "":
-        return "low"
-    try:
-        index = EFFORT_LEVELS.index(current)
-    except ValueError:
-        return "low"
-    return EFFORT_LEVELS[(index + 1) % len(EFFORT_LEVELS)]
-
-
-def supports_effort(client) -> bool:
-    """Capability probe: AnthropicClient is a slots dataclass without the field."""
-    return hasattr(client, "reasoning_effort")
-
-
-# Providers whose request builder actually forwards reasoning_effort. The
-# client keeps the attribute everywhere it exists, so hasattr alone would
-# report a level as "set" on a provider that silently drops it.
-_EFFORT_WIRE_PROVIDERS = frozenset({"openai", "openai-compatible", "compatible"})
-
-
-def effort_reaches_wire(client) -> bool:
-    """True when the current provider will actually send reasoning_effort."""
-    return str(getattr(client, "provider_name", "")).lower() in _EFFORT_WIRE_PROVIDERS
+# Back-compat alias: this module was the original home of the level vocabulary
+# and callers still import the names from here.
+_ALIASES = EFFORT_ALIASES
 
 
 def _usage_line() -> str:
